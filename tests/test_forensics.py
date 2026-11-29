@@ -513,3 +513,50 @@ def test_gap_leaving_one_year_raises():
         raw[k] = raw[k].rename(columns={FY24: pd.Timestamp("2022-03-31")})
     with pytest.raises(F.DataError, match="consecutive"):
         F.analyse(raw)
+
+
+# ---------------------------------------------------------------------------
+# Company-name search (resolve_company) with a fake search function
+# ---------------------------------------------------------------------------
+def _fake_search(results):
+    calls = []
+
+    def search(query, exchange):
+        calls.append((query, exchange))
+        return results
+    search.calls = calls
+    return search
+
+
+def test_name_resolves_to_top_match():
+    match = {"ticker": "TATASTEEL.NS", "name": "Tata Steel Limited"}
+    s = _fake_search([match])
+    assert F.resolve_company("  tata   steel ", "NSE", search=s) == ("TATASTEEL.NS", [match])
+    assert s.calls == [("tata steel", "NSE")]          # spaces normalised
+
+
+def test_exact_ticker_wins_over_first_match():
+    s = _fake_search([{"ticker": "HCL-INSYS.NS", "name": "HCL Infosystems"}, {"ticker": "INFY.NS", "name": "Infosys"}])
+    ticker, cands = F.resolve_company("infy", "NSE", search=s)
+    assert ticker == "INFY.NS" and len(cands) == 2
+
+
+def test_explicit_tickers_and_aliases_skip_search():
+    s = _fake_search([{"ticker": "WRONG.NS", "name": "x"}])
+    assert F.resolve_company("TCS.BO", "NSE", search=s) == ("TCS.BO", [])
+    assert F.resolve_company("l&t", "NSE", search=s) == ("LT.NS", [])
+    assert F.resolve_company("Zomato", "BSE", search=s) == ("ETERNAL.BO", [])
+    assert s.calls == []
+
+
+def test_unknown_name_and_scrip_code_raise():
+    with pytest.raises(F.DataError, match="No NSE company found"):
+        F.resolve_company("no such company", "NSE", search=_fake_search([]))
+    with pytest.raises(F.DataError, match="scrip code"):
+        F.resolve_company("500209", "BSE", search=_fake_search([]))
+    with pytest.raises(F.DataError):
+        F.resolve_company("   ", "NSE", search=_fake_search([]))
+
+
+def test_single_word_without_search_hit_is_tried_as_ticker():
+    assert F.resolve_company("newco", "NSE", search=_fake_search([])) == ("NEWCO.NS", [])

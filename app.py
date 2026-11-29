@@ -65,6 +65,12 @@ def load_raw(ticker: str) -> dict:
     return F.fetch_raw(ticker)
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def resolve(query: str, exchange: str) -> tuple[str, list[dict]]:
+    """Company name or ticker -> (ticker, candidate matches). Errors are not cached."""
+    return F.resolve_company(query, exchange)
+
+
 def run_analysis(ticker: str) -> dict:
     return F.analyse(load_raw(ticker))
 
@@ -122,6 +128,16 @@ def ref_line(fig: go.Figure, y: float, color: str, label: str) -> None:
 
 def chart(fig: go.Figure) -> None:
     st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+
+
+def number_table(df: pd.DataFrame, fmt: str, cols=None, **kwargs) -> None:
+    """Show numbers as pre-formatted, right-aligned text so empty cells read "—", not "None"."""
+    cols = list(df.columns if cols is None else cols)
+    shown = df.copy().astype(object)
+    for c in cols:
+        shown[c] = df[c].map(lambda v: fmt.format(v) if isinstance(v, (int, float)) and math.isfinite(v) else "—")
+    config = {c: st.column_config.TextColumn(alignment="right") for c in cols}
+    st.dataframe(shown, width="stretch", column_config=config, **kwargs)
 
 
 def status_styler(df: pd.DataFrame, col: str = "Status"):
@@ -225,10 +241,12 @@ with st.sidebar:
                "on what terms, and what must we verify first?")
     with st.form("inputs"):
         exchange = st.radio("Exchange", ["NSE", "BSE"], horizontal=True)
-        ticker_in = st.text_input("Ticker", value="INFY",
-                                  help="Symbol without suffix, e.g. INFY, TITAN. .NS / .BO is added for you.")
-        peers_in = st.text_input("Peer tickers (optional)", placeholder="TCS, WIPRO, HCLTECH",
-                                 help="Comma-separated, same exchange as above.")
+        ticker_in = st.text_input("Company name or ticker", value="Infosys",
+                                  help="Type a company name (e.g. Tata Steel, Asian Paints) or an NSE/BSE "
+                                       "symbol (e.g. TITAN). The best match is analysed; you can switch if "
+                                       "another company was meant.")
+        peers_in = st.text_input("Peer companies (optional)", placeholder="TCS, Wipro, HCL Technologies",
+                                 help="Comma-separated names or tickers, same exchange as above.")
         with st.expander("AI credit review (optional)"):
             provider = st.selectbox("AI provider", list(A.PROVIDERS),
                                     index=list(A.PROVIDERS).index(A.DEFAULT_PROVIDER),
@@ -240,17 +258,30 @@ with st.sidebar:
             model = st.text_input("Model (blank = provider default)", value="",
                                   placeholder=" / ".join(p["default_model"] for p in A.PROVIDERS.values()))
         submitted = st.form_submit_button("Analyse", type="primary", width="stretch")
+
+    # When a name matched several companies, let the analyst switch to another match
+    cands = st.session_state.get("candidates") or []
+    current = st.session_state["report"]["ticker"] if st.session_state.get("report") else None
+    if len(cands) > 1 and current in [c["ticker"] for c in cands]:
+        options = [c["ticker"] for c in cands]
+        names = {c["ticker"]: c["name"] for c in cands}
+        choice = st.selectbox(f"Not the right company? Matches for “{st.session_state.get('query', '')}”",
+                              options, index=options.index(current),
+                              format_func=lambda t: f"{names[t]} ({t})")
+        if choice != current:
+            st.session_state["switch_to"] = choice
     st.caption("Data: Yahoo Finance annual statements (about 4 years). Screening signals, not proof of fraud.")
 
-if submitted:
+
+def analyse_and_store(ticker: str, candidates: list[dict], query: str) -> None:
+    """Run the engine for the company and its peers, then the AI review; keep results in session."""
     try:
-        ticker = F.normalize_ticker(ticker_in, exchange)
         with st.spinner(f"Fetching {ticker} from Yahoo Finance..."):
             report = run_analysis(ticker)
         peers, peer_errors = [], []
         for p in [x for x in (s.strip() for s in peers_in.split(",")) if x]:
             try:
-                pt = F.normalize_ticker(p, exchange)
+                pt, _ = resolve(p, exchange)
                 if pt != ticker:
                     with st.spinner(f"Fetching peer {pt}..."):
                         peers.append(run_analysis(pt))
@@ -262,12 +293,25 @@ if submitted:
         model_id = model.strip() or A.PROVIDERS[provider]["default_model"]
         with st.spinner("Running the AI credit review..." if key else "Building the rule-based review..."):
             review = A.ai_review(report, peers, key, model_id, provider)
-        st.session_state.update(report=report, review=review, peers=peers,
-                                peer_errors=peer_errors, error=None)
+        st.session_state.update(report=report, review=review, peers=peers, peer_errors=peer_errors,
+                                candidates=candidates, query=query, error=None)
     except F.DataError as e:
         st.session_state.update(report=None, error=str(e))
     except Exception as e:
-        st.session_state.update(report=None, error=f"Could not analyse this ticker: {e}")
+        st.session_state.update(report=None, error=f"Could not analyse this company: {e}")
+
+
+if submitted:
+    try:
+        with st.spinner(f"Looking up “{ticker_in.strip()}”..."):
+            ticker, candidates = resolve(ticker_in, exchange)
+        analyse_and_store(ticker, candidates, ticker_in.strip())
+    except F.DataError as e:
+        st.session_state.update(report=None, error=str(e))
+    st.rerun()  # redraw the sidebar so the "Not the right company?" list matches the new result
+elif switch_to := st.session_state.pop("switch_to", None):
+    analyse_and_store(switch_to, st.session_state.get("candidates", []), st.session_state.get("query", ""))
+    st.rerun()
 
 if st.session_state.get("error"):
     st.error(st.session_state["error"])
@@ -283,7 +327,8 @@ if not report:
             "diligence, or decline) driven by the Credit Early-Warning Score, a composite of debt-service "
             "capacity, cash-flow quality, leverage and distress, earnings integrity and operating trend, "
             "plus the forensic evidence behind it.\n\n"
-            "Enter an NSE or BSE ticker in the sidebar and press **Analyse**.\n\n"
+            "Type a **company name** (e.g. Tata Steel) or an NSE/BSE ticker in the sidebar and press "
+            "**Analyse**.\n\n"
             "_Screening signals from public data, not proof of fraud._")
     st.stop()
 
@@ -294,6 +339,11 @@ items, ratios, years = report["items_crore"], report["ratios"], report["years"]
 # Header
 # ---------------------------------------------------------------------------
 st.title(report["name"])
+query = st.session_state.get("query", "")
+if query and query.upper() not in (report["ticker"], report["ticker"].rsplit(".", 1)[0]):
+    n_other = len(st.session_state.get("candidates") or []) - 1
+    st.caption(f"Matched “{query}” to {report['name']} ({report['ticker']})."
+               + (f" {n_other} other match{'es' if n_other > 1 else ''} in the sidebar." if n_other > 0 else ""))
 st.markdown(
     f'<div class="meta">{report["ticker"]} · {report["sector"]} / {report["industry"]} · '
     f'Market cap {inr(report["market_cap_crore"])} · Years analysed: {years[0]}–{years[-1]} '
@@ -500,7 +550,7 @@ with tabs[4]:
                    "charges_change_pp", "material_charge", "suspicious"]].round(2)
         shown.columns = ["Charges % revenue", "Core margin %", "Core margin Δ pp", "Charges Δ pp",
                          "Material (≥0.5%)", "Suspicious"]
-        st.dataframe(shown.style.format(precision=2, na_rep="—"), width="stretch")
+        number_table(shown, "{:.2f}", cols=shown.columns[:4])
         st.markdown(
             f"**Suspicious years:** {', '.join(sh['suspicious_years']) or 'none'} · "
             f"**Years with material charges:** {sh['material_years']} of {len(years)}")
@@ -737,10 +787,10 @@ with tabs[9]:
     li = items.T.rename(index=F.ITEM_LABELS)
     src = pd.Series({F.ITEM_LABELS.get(k, k): (v or "missing") for k, v in report["sources"].items()})
     li["Yahoo label"] = src.reindex(li.index).fillna("derived")
-    st.dataframe(li.style.format({y: "{:,.0f}" for y in years}, na_rep="—"), width="stretch")
+    number_table(li, "{:,.0f}", cols=years)
     st.markdown("**Ratios**")
     rt = ratios.T.rename(index=F.RATIO_LABELS)
-    st.dataframe(rt.style.format("{:.2f}", na_rep="—"), width="stretch")
+    number_table(rt, "{:.2f}")
     csv = pd.concat([li.drop(columns="Yahoo label"), rt]).to_csv().encode("utf-8")
     c1, c2 = st.columns(2)
     c1.download_button("Download calculation workbook (Excel)",

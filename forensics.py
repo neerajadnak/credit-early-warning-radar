@@ -10,6 +10,7 @@ explains results that were already computed.
 from __future__ import annotations
 
 import math
+import re
 import time
 from typing import Any, Callable
 
@@ -223,6 +224,63 @@ def normalize_ticker(raw: str, exchange: str = "NSE") -> str:
             f"data for scrip codes; use the BSE symbol instead (for example INFY.BO, TCS.BO)."
         )
     return t
+
+
+# Common short forms and renamed companies that Yahoo's name search does not find
+TICKER_ALIASES = {
+    "L&T": "LT", "LNT": "LT", "HUL": "HINDUNILVR", "SBI": "SBIN", "RIL": "RELIANCE",
+    "AIRTEL": "BHARTIARTL", "BHARTI AIRTEL": "BHARTIARTL", "M&M": "M&M", "MAHINDRA": "M&M",
+    "ZOMATO": "ETERNAL", "KOTAK": "KOTAKBANK", "ICICI": "ICICIBANK", "AXIS": "AXISBANK",
+}
+
+
+def search_companies(query: str, exchange: str = "NSE", limit: int = 6) -> list[dict]:
+    """Yahoo name search, filtered to equities on the chosen exchange: [{ticker, name}]."""
+    import yfinance as yf
+
+    suffix = ".BO" if exchange.upper() == "BSE" else ".NS"
+    try:
+        quotes = yf.Search(query, max_results=15, news_count=0).quotes
+    except Exception:
+        return []
+    out, seen = [], set()
+    for q in quotes:
+        sym = str(q.get("symbol") or "")
+        if q.get("quoteType") != "EQUITY" or not sym.endswith(suffix) or sym in seen:
+            continue
+        seen.add(sym)
+        out.append({"ticker": sym, "name": q.get("longname") or q.get("shortname") or sym})
+    # Drop extra trading-series listings (e.g. TMCV-BL.NS) when the main listing (TMCV.NS) is present
+    main = {c["ticker"] for c in out}
+    out = [c for c in out if not (re.search(r"-[A-Z0-9]{2}\.(NS|BO)$", c["ticker"])
+                                  and re.sub(r"-[A-Z0-9]{2}(\.(NS|BO))$", r"\1", c["ticker"]) in main)]
+    return out[:limit]
+
+
+def resolve_company(query: str, exchange: str = "NSE",
+                    search=search_companies) -> tuple[str, list[dict]]:
+    """Turn a company name or a ticker into a ticker. Returns (ticker, candidate matches).
+
+    "Tata Steel" -> TATASTEEL.NS; "TITAN" and "TITAN.NS" still work as tickers.
+    Raises DataError with a user-facing message when nothing matches.
+    """
+    q = " ".join((query or "").split())
+    if not q:
+        raise DataError("Please enter a company name or ticker.")
+    up = q.upper()
+    if up.endswith((".NS", ".BO")) or up.replace(" ", "").isdigit():
+        return normalize_ticker(q, exchange), []          # explicit ticker or scrip code
+    if up in TICKER_ALIASES:
+        return normalize_ticker(TICKER_ALIASES[up], exchange), []
+    candidates = search(q, exchange)
+    if candidates:
+        as_ticker = normalize_ticker(q, exchange) if " " not in q else None
+        exact = next((c for c in candidates if c["ticker"] == as_ticker), None)
+        return (exact or candidates[0])["ticker"], candidates
+    if " " in q:
+        raise DataError(f"No {exchange.upper()} company found for '{q}'. Try a shorter name "
+                        f"(e.g. 'Tata Steel') or the ticker symbol.")
+    return normalize_ticker(q, exchange), []              # unknown to search: try it as a ticker
 
 
 def _fx_series(currency: str, dates: list[pd.Timestamp]) -> dict:

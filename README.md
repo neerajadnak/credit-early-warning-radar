@@ -9,7 +9,8 @@ Indian corporate borrower (NSE/BSE).
 | **Their problem** | Reported profits can look healthy while cash, leverage or accounting quality are deteriorating; the warning signs are spread across many ratios and models |
 | **The decision it supports** | Approve · Approve with covenants · Enhanced due diligence · Decline / refer to committee, plus the covenants to ask for and what to verify before sanction |
 
-The analyst types a ticker. The app fetches about four years of statements from Yahoo Finance, runs the
+The analyst types a company name (e.g. "Tata Steel") or an NSE/BSE ticker; names are matched with
+Yahoo Finance search, and if several companies match, the analyst can switch between them. The app fetches about four years of statements from Yahoo Finance, runs the
 forensic and credit tests, computes the **Credit Early-Warning Score (CEWS)**, our own composite metric,
 and maps it to a lending recommendation. An AI layer then links the signals, compares the company with
 its peers and drafts due-diligence questions, and every number it uses is fact-checked against the
