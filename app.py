@@ -14,6 +14,7 @@ from plotly.subplots import make_subplots
 
 import ai_analyst as A
 import forensics as F
+import memo as M
 import workbook as W
 
 INK, TEAL, MUTED, GRID = "#1E2B3A", "#2F6F73", "#8A96A3", "#E6E9ED"
@@ -23,6 +24,7 @@ FONT = "IBM Plex Sans, -apple-system, Segoe UI, sans-serif"
 
 st.set_page_config(page_title="Credit early-warning radar", page_icon="🔎", layout="wide")
 ROLE = "Credit analyst"  # the one primary stakeholder this product is built for
+AUTHOR = M.AUTHOR  # "Made by Adnak Neeraj Pramod (M62B-25)"
 st.markdown(
     """
     <style>
@@ -271,6 +273,7 @@ with st.sidebar:
         if choice != current:
             st.session_state["switch_to"] = choice
     st.caption("Data: Yahoo Finance annual statements (about 4 years). Screening signals, not proof of fraud.")
+    st.markdown(f"<div class=\"meta\" style=\"margin-top:0.6rem\"><b>{AUTHOR}</b></div>", unsafe_allow_html=True)
 
 
 def analyse_and_store(ticker: str, candidates: list[dict], query: str) -> None:
@@ -330,6 +333,8 @@ if not report:
             "Type a **company name** (e.g. Tata Steel) or an NSE/BSE ticker in the sidebar and press "
             "**Analyse**.\n\n"
             "_Screening signals from public data, not proof of fraud._")
+        st.divider()
+        st.caption(AUTHOR)
     st.stop()
 
 review = st.session_state["review"]
@@ -368,6 +373,7 @@ st.markdown(
     f'{review["review"]["verdict"]} <span style="color:{STATUS_COLOR[F.GREEN] if v["clean"] else STATUS_COLOR[F.AMBER]}">'
     f'· fact check {v["score"]:.0f}%</span> · details in the AI credit review tab</div>',
     unsafe_allow_html=True)
+memo_slot = st.empty()
 
 if credit["applicable"]:
     g_col, t_col = st.columns([1, 1.8], vertical_alignment="center")
@@ -392,7 +398,7 @@ flags_df = pd.DataFrame(report["flags"]).rename(columns={
 st.dataframe(status_styler(flags_df), width="stretch", hide_index=True, height=35 * (len(flags_df) + 1) + 3,
              column_config={"What it means": st.column_config.TextColumn(width="large")})
 
-TAB_NAMES = ["Credit score", "Earnings manipulation", "Cash quality", "Working capital",
+TAB_NAMES = ["Credit score", "Stress test", "Earnings manipulation", "Cash quality", "Working capital",
              "Classification shifting", "Leverage & debt service", "Quarterly", "Peer comparison",
              "AI credit review", "Data"]
 tabs = st.tabs(TAB_NAMES)
@@ -454,10 +460,123 @@ with tabs[0]:
                 "before the level itself crosses a band.\n"
                 "- All anchors and weights live in `CEWS_CONFIG` in `forensics.py`.")
 
-# 1. Earnings manipulation ---------------------------------------------------
+# 1. Stress test --------------------------------------------------------------
+with tabs[1]:
+    if not credit["applicable"]:
+        st.info(credit["reason"])
+    else:
+        st.markdown("**What if the business weakens?** Shock the latest year and see how the score and the "
+                    "lending decision respond. The full CEWS and its hard triggers are re-run on the shocked numbers.")
+        tk = report["ticker"]
+        c1, c2, c3, c4 = st.columns(4)
+        shocks = {
+            "revenue_pct": c1.slider("Revenue change (%)", -60, 20, 0, 1, key=f"s_rev_{tk}"),
+            "margin_pp": c2.slider("Core margin change (pp)", -10.0, 5.0, 0.0, 0.5, key=f"s_mar_{tk}"),
+            "rate_pp": c3.slider("Interest rate rise (pp)", 0.0, 10.0, 0.0, 0.25, key=f"s_rate_{tk}"),
+            "debtor_days": c4.slider("Extra debtor days", 0, 180, 0, 5, key=f"s_dd_{tk}"),
+        }
+        stress = F.stress_test(report, **shocks)
+        st.session_state["stress"] = stress if any(shocks.values()) else None
+        if not stress["applicable"]:
+            st.warning(stress["reason"])
+        else:
+            b, s_ = stress["base"], stress["stressed"]
+
+            def mini(title, snap):
+                c = BAND_COLORS[snap["level"]] if snap["level"] is not None else MUTED
+                return (f'<div class="tile" style="--c:{c}"><div class="area">{title}</div>'
+                        f'<div class="num">{snap["decision"]}</div>'
+                        f'<div class="w">CEWS {snap["cews"]:.1f}</div></div>')
+
+            st.markdown('<div class="tiles">' + mini("Base case", b) + mini("Stressed case", s_) + "</div>",
+                        unsafe_allow_html=True)
+            if s_["level"] is not None and b["level"] is not None and s_["level"] > b["level"]:
+                st.error(f"Under this scenario the decision worsens from **{b['decision']}** to **{s_['decision']}**.")
+            elif any(shocks.values()):
+                st.success("Under this scenario the lending decision does not change.")
+            for t in s_["triggers"]:
+                if t not in b["triggers"]:
+                    st.caption(f"New hard trigger: {t}")
+
+            rows = [
+                ("CEWS (0-100)", f"{b['cews']:.1f}", f"{s_['cews']:.1f}"),
+                ("Interest coverage (core)", b["metrics"]["interest_coverage"], s_["metrics"]["interest_coverage"]),
+                ("Net debt/EBITDA", b["metrics"]["net_debt_ebitda"], s_["metrics"]["net_debt_ebitda"]),
+                ("CFO/total debt", b["metrics"]["cfo_to_debt"], s_["metrics"]["cfo_to_debt"]),
+                ("Revenue (₹ cr)", inr(b["revenue_cr"], ""), inr(s_["revenue_cr"], "")),
+                ("Core EBIT (₹ cr)", inr(b["core_ebit_cr"], ""), inr(s_["core_ebit_cr"], "")),
+                ("Interest (₹ cr)", inr(b["interest_cr"], ""), inr(s_["interest_cr"], "")),
+                ("PAT (₹ cr)", inr(b["pat_cr"], ""), inr(s_["pat_cr"], "")),
+                ("CFO (₹ cr)", inr(b["cfo_cr"], ""), inr(s_["cfo_cr"], "")),
+            ]
+            cl, cr_ = st.columns([1, 1.2])
+            with cl:
+                st.dataframe(pd.DataFrame(rows, columns=["Measure", f"Base {stress['year']}", "Stressed"]),
+                             width="stretch", hide_index=True)
+            with cr_:
+                names = list(b["pillars"])
+                fig = go.Figure([
+                    go.Bar(y=names, x=[b["pillars"][n] for n in names], name="Base", orientation="h", marker_color=MUTED),
+                    go.Bar(y=names, x=[s_["pillars"][n] for n in names], name="Stressed", orientation="h",
+                           marker_color=INK),
+                ])
+                fig.update_layout(barmode="group", title="Pillar risk, base vs stressed (0-100)")
+                fig.update_xaxes(range=[0, 100], type="linear", showgrid=True, gridcolor=GRID)
+                fig.update_yaxes(type="category", autorange="reversed")
+                chart(style_fig(fig, height=320))
+
+            st.markdown("##### Breaking point")
+            label = {k: v for k, v in F.SHOCK_LABELS.items()}
+            pick = st.selectbox("Sweep one shock (the others stay at the slider values)", list(label),
+                                format_func=lambda k: label[k], key=f"sweep_pick_{tk}")
+            cache = st.session_state.setdefault("sweeps", {})
+            ck = (tk, pick, tuple(sorted((k, v) for k, v in shocks.items() if k != pick)))
+            if ck not in cache:
+                with st.spinner("Re-scoring the company across the range..."):
+                    cache[ck] = F.stress_sweep(report, pick, **shocks)
+            sw = cache[ck]
+            st.session_state["sweep"] = sw
+            if sw["rows"]:
+                xs = [r["value"] for r in sw["rows"]]
+                fig = go.Figure()
+                for (lo, hi), col in zip([(0, 30), (30, 50), (50, 70), (70, 100)],
+                                         [STATUS_TINT[F.GREEN], "#E6F0F0", STATUS_TINT[F.AMBER], STATUS_TINT[F.RED]]):
+                    fig.add_hrect(y0=lo, y1=hi, fillcolor=col, line_width=0, layer="below")
+                fig.add_trace(go.Scatter(x=xs, y=[r["cews"] for r in sw["rows"]], mode="lines+markers",
+                                         line=dict(color=INK, width=2.5), marker=dict(size=6),
+                                         text=[r["decision"] for r in sw["rows"]],
+                                         hovertemplate="%{x}: CEWS %{y:.1f}<br>%{text}<extra></extra>"))
+                bp = sw["breaking_point"]
+                if bp:
+                    fig.add_vline(x=bp["value"], line_dash="dash", line_color=STATUS_COLOR[F.RED],
+                                  annotation_text="decision worsens", annotation_font_color=STATUS_COLOR[F.RED])
+                fig.update_xaxes(type="linear", title_text=label[pick])
+                fig.update_yaxes(range=[0, 100])
+                fig.update_layout(title=f"CEWS across {label[pick].lower()}", showlegend=False)
+                chart(style_fig(fig, height=340, y_title="CEWS"))
+                base_dec = F.CEWS_CONFIG["bands"][sw["base_level"]][1]
+                held = [f"{label[k].lower()} {v:+g}" for k, v in shocks.items() if k != pick and v]
+                held_txt = f", with {', '.join(held)} held as set above" if held else ""
+                if bp:
+                    st.markdown(f"**Breaking point:** the decision worsens from **{base_dec}** to "
+                                f"**{bp['decision']}** at **{label[pick].lower()} = {bp['value']:g}**{held_txt} "
+                                f"(CEWS {bp['cews']:.1f}).")
+                else:
+                    st.markdown(f"**No breaking point in the tested range** "
+                                f"({xs[0]:g} to {xs[-1]:g}): the decision stays **{base_dec}** or better.")
+            with st.expander("Stress-test assumptions"):
+                st.markdown(
+                    "- Only the latest year is shocked; earlier years are unchanged, so trends and growth react too.\n"
+                    "- Revenue change: costs scale with revenue, so the core margin holds; then the margin shock applies.\n"
+                    "- Interest rate rise applies to all reported debt.\n"
+                    "- Extra debtor days tie up revenue ÷ 365 × days in receivables, reducing CFO one-for-one.\n"
+                    f"- Changes in pre-tax profit reach PAT and CFO after tax at {F.STRESS_CONFIG['tax_rate']:.0%}.\n"
+                    "- Balance sheet otherwise held constant; Altman Z'' uses the shocked EBIT.")
+
+# 2. Earnings manipulation ---------------------------------------------------
 FIN_CAVEAT = "Shown for reference only: not meaningful for financial companies and excluded from the score."
 
-with tabs[1]:
+with tabs[2]:
     if report["is_financial"]:
         st.warning(FIN_CAVEAT, icon="⚠️")
     m = report["beneish"]
@@ -481,7 +600,7 @@ with tabs[1]:
                    "investments, since Yahoo already includes short-term investments in current assets.")
 
 # 2. Cash quality ------------------------------------------------------------
-with tabs[2]:
+with tabs[3]:
     c1, c2 = st.columns(2)
     with c1:
         fig = go.Figure([
@@ -505,7 +624,7 @@ with tabs[2]:
     chart(style_fig(fig, y_title="%"))
 
 # 3. Working capital ---------------------------------------------------------
-with tabs[3]:
+with tabs[4]:
     c1, c2 = st.columns(2)
     with c1:
         fig = go.Figure([
@@ -528,7 +647,7 @@ with tabs[3]:
         st.caption("Inventory is not reported for this company, so inventory days are not shown.")
 
 # 4. Classification shifting -------------------------------------------------
-with tabs[4]:
+with tabs[5]:
     sh = report["shifting"]
     if not sh["available"]:
         st.info("Unusual items are not reported for this company, so the classification-shifting tests are n/a.")
@@ -561,7 +680,7 @@ with tabs[4]:
         "year that special charges rise. Charges = negative 'Total Unusual Items' on Yahoo.")
 
 # 5. Distress & leverage -----------------------------------------------------
-with tabs[5]:
+with tabs[6]:
     alt, pio = report["altman"], report["piotroski"]
     if report["is_financial"]:
         st.warning("Altman Z and Z'' are " + FIN_CAVEAT[len("Shown for reference only: "):], icon="⚠️")
@@ -632,7 +751,7 @@ with tabs[5]:
                f"short-term investments; FCF = CFO − capex.")
 
 # 6. Quarterly ---------------------------------------------------------------
-with tabs[6]:
+with tabs[7]:
     q = report["quarterly"]
     for n in report["quarterly_notes"]:
         st.caption(n)
@@ -658,7 +777,7 @@ with tabs[6]:
         st.caption("Quarterly data is shown for context only and is not used in any flag.")
 
 # 7. Peer comparison ---------------------------------------------------------
-with tabs[7]:
+with tabs[8]:
     rows = [F.peer_row(report)] + [F.peer_row(p) for p in st.session_state.get("peers", [])]
     pdf = pd.DataFrame(rows)
     st.dataframe(pdf.style.format({"CEWS": "{:.1f}", "Interest cover": "{:.1f}x", "Net debt/EBITDA": "{:.2f}x",
@@ -700,7 +819,7 @@ def evidence_chips(ids: list[str]) -> str:
     return " ".join(out) or f'<span style="color:{STATUS_COLOR[F.RED]};font-size:0.8rem">no evidence cited</span>'
 
 
-with tabs[8]:
+with tabs[9]:
     rv, v = review["review"], review["verification"]
     st.caption(f"Source: **{review['source']}** · written for a {ROLE.lower()}")
     if review.get("error"):
@@ -782,7 +901,7 @@ with tabs[8]:
                "did. Every call is logged to logs/ai_calls.jsonl. Screening signals, not proof of fraud.")
 
 # 9. Data --------------------------------------------------------------------
-with tabs[9]:
+with tabs[10]:
     st.markdown("**Extracted line items (₹ crore)**")
     li = items.T.rename(index=F.ITEM_LABELS)
     src = pd.Series({F.ITEM_LABELS.get(k, k): (v or "missing") for k, v in report["sources"].items()})
@@ -800,3 +919,14 @@ with tabs[9]:
                        help="Ratios and the full CEWS rebuilt as live Excel formulas, with a check against "
                             "this app's values. Excel calculates them when the file is opened.")
     c2.download_button("Download CSV", csv, file_name=f"{report['ticker']}_forensics.csv", mime="text/csv")
+
+# Credit memo (filled here so it carries the stress scenario set in the Stress test tab) and footer
+memo_slot.download_button(
+    "Download credit memo (Word)",
+    M.build_memo(report, review, st.session_state.get("stress"), st.session_state.get("sweep")),
+    file_name=f"{report['ticker']}_credit_memo.docx",
+    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    help="Committee-ready memo: recommendation, key numbers, CEWS drivers, red flags, the stress scenario "
+         "currently set, suggested conditions, the AI review and due-diligence questions.")
+st.divider()
+st.caption(f"{AUTHOR} · Credit early-warning radar · Screening signals from public data, not proof of fraud.")

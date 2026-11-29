@@ -1096,6 +1096,146 @@ def credit_assessment(it, ratios, m_df, shift, is_financial) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Stress test: shock the latest year and re-run CEWS and the decision
+# ---------------------------------------------------------------------------
+STRESS_CONFIG: dict[str, Any] = {
+    "tax_rate": 0.25,                      # flat rate on the change in pre-tax profit (Indian corporate rate)
+    "sweeps": {                            # shock values tried when searching for a breaking point
+        "revenue_pct": [-x for x in range(0, 62, 2)],
+        "margin_pp": [-x * 0.5 for x in range(0, 41)],
+        "rate_pp": [x * 0.25 for x in range(0, 41)],
+        "debtor_days": list(range(0, 185, 5)),
+    },
+}
+SHOCK_LABELS = {
+    "revenue_pct": "Revenue change (%)",
+    "margin_pp": "Core operating margin change (pp)",
+    "rate_pp": "Interest rate rise on all debt (pp)",
+    "debtor_days": "Extra debtor days",
+}
+
+
+def apply_shocks(it: pd.DataFrame, revenue_pct: float = 0.0, margin_pp: float = 0.0,
+                 rate_pp: float = 0.0, debtor_days: float = 0.0) -> pd.DataFrame:
+    """Copy of the line items with the latest year shocked.
+
+    Revenue moves by revenue_pct with costs scaling so the core margin holds, then the core
+    margin moves by margin_pp. Interest rises by rate_pp on total debt. Extra debtor days tie
+    up cash in receivables. The change in pre-tax profit flows to PAT and CFO after tax.
+    Prior years and the rest of the balance sheet are unchanged.
+    """
+    s = it.copy()
+    y = s.index[-1]
+    t = s.loc[y]
+    tax = STRESS_CONFIG["tax_rate"]
+    rev = _num(t.revenue)
+    if not _ok(rev) or rev <= 0:
+        return s
+    rev2 = rev * (1 + revenue_pct / 100)
+    core = _num(t.core_ebit)
+    margin = core / rev if _ok(core) else 0.0
+    core2 = rev2 * (margin + margin_pp / 100)
+    d_op = core2 - (core if _ok(core) else 0.0)
+    debt = _num(t.total_debt)
+    d_int = (debt if _ok(debt) and debt > 0 else 0.0) * rate_pp / 100
+    d_rec = rev2 / 365 * debtor_days
+    d_after_tax = (d_op - d_int) * (1 - tax)
+
+    def bump(col, delta):
+        if _ok(_num(s.loc[y, col])):
+            s.loc[y, col] = s.loc[y, col] + delta
+
+    s.loc[y, "revenue"] = rev2
+    for col in ("cogs", "sga"):
+        if _ok(_num(t[col])):
+            s.loc[y, col] = t[col] * (1 + revenue_pct / 100)
+    if _ok(_num(s.loc[y, "cogs"])):
+        s.loc[y, "gross_profit"] = rev2 - s.loc[y, "cogs"]
+    if _ok(_num(t.operating_income)):
+        s.loc[y, "operating_income"] = core2
+    s.loc[y, "core_ebit"] = core2
+    bump("ebit", d_op)
+    s.loc[y, "interest_expense"] = (_num(t.interest_expense) if _ok(_num(t.interest_expense)) else 0.0) + d_int
+    bump("pretax_income", d_op - d_int)
+    bump("net_income", d_after_tax)
+    if _ok(_num(t.receivables)):
+        s.loc[y, "receivables"] = t.receivables * (1 + revenue_pct / 100) + d_rec
+    bump("cfo", d_after_tax - d_rec)
+    if _ok(_num(s.loc[y, "cfo"])) and _ok(_num(t.capex)):
+        s.loc[y, "fcf"] = s.loc[y, "cfo"] + t.capex
+    if _ok(_num(t.depreciation)):
+        s.loc[y, "ebitda"] = core2 + t.depreciation
+    return s
+
+
+def _stressed_latest(it: pd.DataFrame) -> dict:
+    ratios = compute_ratios(it)
+    m_df = beneish(it)
+    shift = classification_shifting(it, ratios)
+    latest = cews_at(it, ratios, m_df, shift, len(it) - 1)
+    return {"latest": latest, "ratios": ratios,
+            "decision": credit_decision(latest) if latest["score"] is not None else None}
+
+
+def _snapshot(it: pd.DataFrame, latest: dict, decision: dict | None, fx: float) -> dict:
+    t = it.iloc[-1]
+    metrics = {x["key"]: x for p in latest["pillars"].values() for x in p["metrics"]}
+    crore = lambda v: _num(v) * fx / 1e7 if _ok(_num(v)) else math.nan  # noqa: E731
+    return {
+        "cews": latest["score"],
+        "decision": decision["decision"] if decision else "n/a",
+        "level": decision["level"] if decision else None,
+        "triggers": decision["triggers"] if decision else [],
+        "pillars": {n: p["score"] for n, p in latest["pillars"].items()},
+        "metrics": {k: metrics[k]["display"] for k in ("interest_coverage", "net_debt_ebitda", "cfo_to_debt",
+                                                        "accrual_ratio", "revenue_growth")},
+        "revenue_cr": crore(t.revenue), "core_ebit_cr": crore(t.core_ebit), "pat_cr": crore(t.net_income),
+        "cfo_cr": crore(t.cfo), "interest_cr": crore(t.interest_expense),
+    }
+
+
+def stress_test(report: dict, **shocks) -> dict:
+    """Base vs stressed CEWS, decision and key metrics for the latest year."""
+    cr = report["credit"]
+    if not cr["applicable"]:
+        return {"applicable": False, "reason": cr["reason"]}
+    shocks = {k: float(shocks.get(k, 0.0)) for k in SHOCK_LABELS}
+    it = report["items"]
+    fx = report.get("fx_latest", 1.0)
+    stressed = _stressed_latest(apply_shocks(it, **shocks))
+    if stressed["latest"]["score"] is None:
+        return {"applicable": False, "reason": "Too little data to score the stressed case."}
+    return {
+        "applicable": True, "year": it.index[-1], "shocks": shocks,
+        "base": _snapshot(it, cr["latest"], cr["decision"], fx),
+        "stressed": _snapshot(apply_shocks(it, **shocks), stressed["latest"], stressed["decision"], fx),
+    }
+
+
+def stress_sweep(report: dict, shock: str, **others) -> dict:
+    """CEWS and decision level across a range of one shock (others held), and the breaking point:
+    the first value at which the decision is stricter than the unshocked base case."""
+    cr = report["credit"]
+    if not cr["applicable"]:
+        return {"applicable": False}
+    base_level = cr["decision"]["level"]
+    others = {k: float(v) for k, v in others.items() if k != shock}
+    rows, breaking = [], None
+    for v in STRESS_CONFIG["sweeps"][shock]:
+        res = _stressed_latest(apply_shocks(report["items"], **{**others, shock: v}))
+        if res["latest"]["score"] is None:
+            continue
+        lvl = res["decision"]["level"]
+        rows.append({"value": v, "cews": res["latest"]["score"], "level": lvl,
+                     "decision": res["decision"]["decision"]})
+        if breaking is None and lvl > base_level:
+            breaking = rows[-1]
+    return {"applicable": True, "shock": shock, "label": SHOCK_LABELS[shock], "rows": rows,
+            "base_level": base_level, "breaking_point": breaking,
+            "held": {k: v for k, v in others.items() if v}}
+
+
+# ---------------------------------------------------------------------------
 # Quarterly
 # ---------------------------------------------------------------------------
 def quarterly_table(q: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:

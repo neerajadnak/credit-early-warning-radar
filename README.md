@@ -50,9 +50,9 @@ The default model is `gemini-3.5-flash-lite`; change it in the sidebar.
 python -m pytest
 ```
 
-114 tests: a hand-calculated mock company (every expected value is worked out in the test comments),
+129 tests: a hand-calculated mock company (every expected value is worked out in the test comments),
 missing-data cases, CEWS and the decision rules, the AI evidence pack and fact-checker (with mocked
-Claude and Gemini clients), and the Excel workbook.
+Claude and Gemini clients), the Excel workbook, the stress test (hand-checked shocks) and the credit memo.
 
 ---
 
@@ -80,6 +80,7 @@ On Streamlit Cloud the file system is temporary, so `logs/ai_calls.jsonl` is not
 | `forensics.py` | Data fetch, line-item mapping, ratios, Beneish, Altman, Piotroski, McVay tests, flags, CEWS and the lending decision. Every threshold is in `THRESHOLDS` and `CEWS_CONFIG` at the top |
 | `ai_analyst.py` | Evidence pack, AI review (Gemini or Claude, structured JSON), fact-checker, rule-based fallback, call log |
 | `workbook.py` | Data and calculation workbook: ratios and the full CEWS as live Excel formulas |
+| `memo.py` | Credit committee memo (Word): recommendation, snapshot, CEWS drivers, red flags, stress scenario, conditions, AI review, due-diligence questions |
 | `validation.py` | Validation study: stressed vs clean companies, hit rates and AUC |
 | `explore_data.py` | Step 1 data exploration (which Yahoo labels exist per company) |
 | `live_check.py` | Mapping-gap report on real tickers |
@@ -176,6 +177,23 @@ income are excluded and CEWS is not computed, since lenders need a CAMELS-style 
 
 ---
 
+## Stress test and credit memo
+
+**Stress test tab.** Sliders shock the latest year: revenue change, core-margin change, an interest-rate rise
+on all debt, and extra debtor days. Costs scale with revenue so the core margin holds before the margin
+shock; profit changes reach PAT and CFO after a 25% tax rate; extra debtor days tie up revenue ÷ 365 × days
+of cash. The full CEWS, hard triggers and decision are then re-run on the shocked numbers, side by side
+with the base case. A sweep of one shock (the others held) finds the **breaking point**: the first value at
+which the lending decision gets stricter. For example, with rates +4 pp, Tata Steel's decision moves from
+Approve to Decline at a revenue fall of only 4%, because its Altman Z'' is already in the distress zone and
+cover drops below 2x.
+
+**Credit memo.** "Download credit memo (Word)" produces a committee-ready memo with the recommendation, a
+financial snapshot, CEWS pillars and drivers, red flags, the stress scenario currently set, suggested
+conditions, the fact-checked AI review and the due-diligence questions.
+
+---
+
 ## The AI layer
 
 1. **Evidence pack.** Python gives every computed number a fact ID: about 160 facts per company (ratios by
@@ -235,3 +253,7 @@ AUC. Repeat across years to check stability.
   rate limits can cause a fallback to the rule-based review.
 - **The validation sample is small** (pilot). Treat AUCs as indicative.
 - **Screening signals, not proof of fraud**, and not a credit rating.
+
+---
+
+Made by Adnak Neeraj Pramod (M62B-25)
