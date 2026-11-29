@@ -1,0 +1,27 @@
+# Secrets: never commit API keys
+.streamlit/secrets.toml
+*.secret.local
+
+# Local environment and caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+pytest-cache-files-*/
+
+# Local tooling
+.claude/
+
+# Firebase experiment (not deployed; the app runs on Streamlit Community Cloud)
+firebase.json
+functions/
+public/
+api_core.py
+scripts/
+tests/test_api_core.py
+.firebase/
+firebase-debug.log
+*-debug.log
+
+# Stray files
+.streamlit/New Text Document.txt
