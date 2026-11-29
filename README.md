@@ -50,7 +50,7 @@ The default model is `gemini-3.5-flash-lite`; change it in the sidebar.
 python -m pytest
 ```
 
-129 tests: a hand-calculated mock company (every expected value is worked out in the test comments),
+136 tests: a hand-calculated mock company (every expected value is worked out in the test comments),
 missing-data cases, CEWS and the decision rules, the AI evidence pack and fact-checker (with mocked
 Claude and Gemini clients), the Excel workbook, the stress test (hand-checked shocks) and the credit memo.
 
@@ -80,6 +80,7 @@ On Streamlit Cloud the file system is temporary, so `logs/ai_calls.jsonl` is not
 | `forensics.py` | Data fetch, line-item mapping, ratios, Beneish, Altman, Piotroski, McVay tests, flags, CEWS and the lending decision. Every threshold is in `THRESHOLDS` and `CEWS_CONFIG` at the top |
 | `ai_analyst.py` | Evidence pack, AI review (Gemini or Claude, structured JSON), fact-checker, rule-based fallback, call log |
 | `workbook.py` | Data and calculation workbook: ratios and the full CEWS as live Excel formulas |
+| `render.py` | Network-proof display: charts drawn server-side as small PNGs (matplotlib) and tables as plain HTML, so the app works on networks that cut off Streamlit's large chart and data-grid scripts |
 | `memo.py` | Credit committee memo (Word): recommendation, snapshot, CEWS drivers, red flags, stress scenario, conditions, AI review, due-diligence questions |
 | `validation.py` | Validation study: stressed vs clean companies, hit rates and AUC |
 | `explore_data.py` | Step 1 data exploration (which Yahoo labels exist per company) |

@@ -3,6 +3,7 @@ yfinance>=0.2.50
 pandas>=2.0
 numpy>=1.26
 plotly>=5.20
+matplotlib>=3.8
 anthropic>=0.40
 google-genai>=2.0
 openpyxl>=3.1

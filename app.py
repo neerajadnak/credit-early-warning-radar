@@ -15,6 +15,7 @@ from plotly.subplots import make_subplots
 import ai_analyst as A
 import forensics as F
 import memo as M
+import render as RD
 import workbook as W
 
 INK, TEAL, MUTED, GRID = "#1E2B3A", "#2F6F73", "#8A96A3", "#E6E9ED"
@@ -53,6 +54,7 @@ st.markdown(
     .decision .trigger { color: #B03A2E; }
     .tile .num { font-size: 1.35rem; font-weight: 600; color: var(--c); }
     .tile .w { font-size: 0.75rem; color: #8A96A3; }
+    """ + RD.TABLE_CSS + """
     </style>
     """,
     unsafe_allow_html=True,
@@ -129,24 +131,27 @@ def ref_line(fig: go.Figure, y: float, color: str, label: str) -> None:
 
 
 def chart(fig: go.Figure) -> None:
-    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+    """Draw a Plotly figure as a static image on the server (works on networks that block
+    Streamlit's large chart libraries)."""
+    st.markdown(RD.img_html(RD.figure_png(fig), alt=RD._text(fig.layout.title) or "chart"),
+                unsafe_allow_html=True)
 
 
-def number_table(df: pd.DataFrame, fmt: str, cols=None, **kwargs) -> None:
-    """Show numbers as pre-formatted, right-aligned text so empty cells read "—", not "None"."""
+def table(df: pd.DataFrame, formats: dict | None = None, num_cols=(), styles: dict | None = None,
+          index: bool = False, max_height: int | None = None) -> None:
+    """Plain HTML table (no data-grid component to download)."""
+    st.markdown(RD.table_html(df, formats, num_cols, styles, index, max_height), unsafe_allow_html=True)
+
+
+def number_table(df: pd.DataFrame, fmt: str, cols=None, index: bool = True) -> None:
+    """Numeric table with right-aligned, formatted cells; empty cells read "—"."""
     cols = list(df.columns if cols is None else cols)
-    shown = df.copy().astype(object)
-    for c in cols:
-        shown[c] = df[c].map(lambda v: fmt.format(v) if isinstance(v, (int, float)) and math.isfinite(v) else "—")
-    config = {c: st.column_config.TextColumn(alignment="right") for c in cols}
-    st.dataframe(shown, width="stretch", column_config=config, **kwargs)
+    table(df, {c: fmt for c in cols}, num_cols=cols, index=index)
 
 
-def status_styler(df: pd.DataFrame, col: str = "Status"):
-    def cell(v):
-        c = STATUS_COLOR.get(v)
-        return f"background-color: {STATUS_TINT[v]}; color: {c}; font-weight: 600" if c else ""
-    return df.style.map(cell, subset=[col])
+def status_css(v) -> str:
+    c = STATUS_COLOR.get(v)
+    return f"background-color: {STATUS_TINT[v]}; color: {c}; font-weight: 600" if c else ""
 
 
 BAND_COLORS = ["#2E7D4F", "#2F6F73", "#B7791F", "#B03A2E"]   # approve, covenants, EDD, decline
@@ -158,28 +163,10 @@ def band_color(score: float | None) -> str:
     return BAND_COLORS[next(k for k, (ub, _, _) in enumerate(F.CEWS_CONFIG["bands"]) if score < ub)]
 
 
-def gauge(score: float | None, title: str = "Credit early-warning score") -> go.Figure:
-    fig = go.Figure(go.Indicator(
-        mode="gauge", value=score if score is not None else 0, domain=dict(x=[0, 1], y=[0.28, 1]),
-        title=dict(text=title, font=dict(size=14, color="#5B6775")),
-        gauge=dict(
-            axis=dict(range=[0, 100], tickcolor=MUTED, tickwidth=1),
-            bar=dict(color=INK, thickness=0.28),
-            steps=[dict(range=[0, 30], color=STATUS_TINT[F.GREEN]),
-                   dict(range=[30, 50], color="#E6F0F0"),
-                   dict(range=[50, 70], color=STATUS_TINT[F.AMBER]),
-                   dict(range=[70, 100], color=STATUS_TINT[F.RED])],
-            borderwidth=0,
-        ),
-    ))
-    # Number sits below the arc so it never collides with it in narrow columns.
-    fig.add_annotation(x=0.5, y=0.0, xref="paper", yref="paper", showarrow=False,
-                       text=(f"<b>{score:.1f}</b><span style='font-size:14px;color:{MUTED}'> / 100</span>"
-                             if score is not None else "n/a"),
-                       font=dict(size=30, color=INK, family=FONT))
-    fig.update_layout(height=250, margin=dict(l=30, r=30, t=50, b=10),
-                      font=dict(family=FONT, color=INK), paper_bgcolor="white")
-    return fig
+def gauge(score: float | None, title: str = "Credit early-warning score") -> None:
+    bands = [(0, 30, STATUS_TINT[F.GREEN]), (30, 50, "#E6F0F0"), (50, 70, STATUS_TINT[F.AMBER]),
+             (70, 100, STATUS_TINT[F.RED])]
+    st.markdown(RD.img_html(RD.gauge_png(score, bands, title), alt=title), unsafe_allow_html=True)
 
 
 def pillar_tile(name: str, p: dict) -> str:
@@ -378,7 +365,7 @@ memo_slot = st.empty()
 if credit["applicable"]:
     g_col, t_col = st.columns([1, 1.8], vertical_alignment="center")
     with g_col:
-        chart(gauge(credit["latest"]["score"]))
+        gauge(credit["latest"]["score"])
         st.caption("0–30 approve · 30–50 covenants · 50–70 due diligence · 70+ decline")
     with t_col:
         st.markdown("**CEWS pillars** (0 = no concern, 100 = maximum concern)")
@@ -395,8 +382,7 @@ st.markdown('<div class="tiles">' + "".join(tile(a, report["areas"][a]) for a in
 st.write("")
 flags_df = pd.DataFrame(report["flags"]).rename(columns={
     "area": "Area", "check": "Check", "value": "Value", "status": "Status", "meaning": "What it means"})
-st.dataframe(status_styler(flags_df), width="stretch", hide_index=True, height=35 * (len(flags_df) + 1) + 3,
-             column_config={"What it means": st.column_config.TextColumn(width="large")})
+table(flags_df, styles={"Status": status_css})
 
 TAB_NAMES = ["Credit score", "Stress test", "Earnings manipulation", "Cash quality", "Working capital",
              "Classification shifting", "Leverage & debt service", "Quarterly", "Peer comparison",
@@ -437,11 +423,9 @@ with tabs[0]:
         bd = pd.DataFrame(rows)
         st.markdown(f"**How the {credit['latest']['year']} score is built** "
                     f"(contributions add up to {credit['latest']['score']:.1f})")
-        st.dataframe(bd.style.format({"Good (0)": "{:g}", "Bad (100)": "{:g}", "Risk 0–100": "{:.0f}",
-                                      "Contribution": "{:.1f}"}, na_rep="n/a")
-                     .map(lambda v: (f"color: {band_color(v)}; font-weight: 600" if F._ok(v) else ""),
-                          subset=["Risk 0–100"]),
-                     width="stretch", hide_index=True, height=35 * (len(bd) + 1) + 3)
+        table(bd, {"Good (0)": "{:g}", "Bad (100)": "{:g}", "Risk 0–100": "{:.0f}", "Contribution": "{:.1f}"},
+              num_cols=["Good (0)", "Bad (100)", "Risk 0–100", "Contribution"],
+              styles={"Risk 0–100": lambda v: f"color: {band_color(v)}; font-weight: 600" if F._ok(v) else ""})
         with st.expander("How the Credit Early-Warning Score works"):
             st.markdown(
                 "- Each metric is scored on a **sliding scale**: 0 at its *good* anchor, 100 at its *bad* "
@@ -511,8 +495,8 @@ with tabs[1]:
             ]
             cl, cr_ = st.columns([1, 1.2])
             with cl:
-                st.dataframe(pd.DataFrame(rows, columns=["Measure", f"Base {stress['year']}", "Stressed"]),
-                             width="stretch", hide_index=True)
+                table(pd.DataFrame(rows, columns=["Measure", f"Base {stress['year']}", "Stressed"]),
+                      num_cols=[f"Base {stress['year']}", "Stressed"])
             with cr_:
                 names = list(b["pillars"])
                 fig = go.Figure([
@@ -594,7 +578,7 @@ with tabs[2]:
         chart(style_fig(fig, y_title="Beneish M-Score"))
         tbl = m[F.BENEISH_VARS + ["M"]].round(3).copy()
         tbl["Imputed"] = m["imputed"].replace("", "—")
-        st.dataframe(tbl, width="stretch")
+        table(tbl, {c: "{:.3f}" for c in F.BENEISH_VARS + ["M"]}, num_cols=F.BENEISH_VARS + ["M"], index=True)
         st.caption("Beneish (1999) 8-variable model. Imputed indices are set to the neutral value "
                    "(1, or 0 for TATA) because an input was missing. AQI 'securities' uses long-term "
                    "investments, since Yahoo already includes short-term investments in current assets.")
@@ -669,7 +653,7 @@ with tabs[5]:
                    "charges_change_pp", "material_charge", "suspicious"]].round(2)
         shown.columns = ["Charges % revenue", "Core margin %", "Core margin Δ pp", "Charges Δ pp",
                          "Material (≥0.5%)", "Suspicious"]
-        number_table(shown, "{:.2f}", cols=shown.columns[:4])
+        number_table(shown, "{:.2f}", cols=list(shown.columns[:4]))
         st.markdown(
             f"**Suspicious years:** {', '.join(sh['suspicious_years']) or 'none'} · "
             f"**Years with material charges:** {sh['material_years']} of {len(years)}")
@@ -717,10 +701,9 @@ with tabs[6]:
             "Prior": [pio_fmt(x["test"], x["prior"]) for x in pio["tests"]],
             "Result": [{True: "Pass", False: "Fail", None: "n/a"}[x["pass"]] for x in pio["tests"]],
         })
-        st.dataframe(pt.style
-                     .map(lambda v: f"color: {STATUS_COLOR[F.GREEN] if v == 'Pass' else STATUS_COLOR[F.RED] if v == 'Fail' else MUTED}; font-weight: 600",
-                          subset=["Result"]),
-                     width="stretch", hide_index=True)
+        table(pt, num_cols=["Latest", "Prior"], styles={"Result": lambda v: (
+            f"color: {STATUS_COLOR[F.GREEN] if v == 'Pass' else STATUS_COLOR[F.RED] if v == 'Fail' else MUTED}; "
+            "font-weight: 600")})
     with c2:
         fig = go.Figure([
             go.Bar(x=years[1:], y=ratios["debt_growth"].iloc[1:], name="Debt growth %", marker_color=INK),
@@ -771,7 +754,7 @@ with tabs[7]:
             "Unusual items (₹ cr)": q["unusual_items"] * conv,
             "Net income (₹ cr)": q["net_income"] * conv,
         }).round(1)
-        st.dataframe(qt, width="stretch")
+        number_table(qt, "{:,.1f}")
         if report["currency"] != "INR":
             st.caption(f"Converted from {report['currency']} at the latest rate ({report['fx_latest']:.2f}).")
         st.caption("Quarterly data is shown for context only and is not used in any flag.")
@@ -780,11 +763,10 @@ with tabs[7]:
 with tabs[8]:
     rows = [F.peer_row(report)] + [F.peer_row(p) for p in st.session_state.get("peers", [])]
     pdf = pd.DataFrame(rows)
-    st.dataframe(pdf.style.format({"CEWS": "{:.1f}", "Interest cover": "{:.1f}x", "Net debt/EBITDA": "{:.2f}x",
-                                   "Flag score": "{:.1f}", "M-Score": "{:.2f}", "Accrual %": "{:.1f}",
-                                   "CFO/PAT": "{:.2f}", "Debtor days": "{:.0f}", "Piotroski": "{:.0f}"},
-                                  na_rep="n/a"),
-                 width="stretch", hide_index=True)
+    peer_fmt = {"CEWS": "{:.1f}", "Interest cover": "{:.1f}x", "Net debt/EBITDA": "{:.2f}x", "Flag score": "{:.1f}",
+                "M-Score": "{:.2f}", "Accrual %": "{:.1f}", "CFO/PAT": "{:.2f}", "Debtor days": "{:.0f}",
+                "Piotroski": "{:.0f}"}
+    table(pdf, peer_fmt, num_cols=list(peer_fmt) + ["Red flags"])
     st.caption("Net debt/EBITDA shows n/a for net-cash companies.")
     if len(rows) > 1:
         fig = go.Figure(go.Bar(x=pdf["Ticker"], y=pdf["CEWS"],
@@ -885,9 +867,8 @@ with tabs[9]:
 
     with st.expander("Evidence pack sent to the AI (every number it may use)"):
         ev = review["evidence"]
-        st.dataframe(pd.DataFrame([{"Fact ID": k, "Fact": f["label"], "Value": f["display"]}
-                                   for k, f in ev["facts"].items()]),
-                     width="stretch", hide_index=True, height=360)
+        table(pd.DataFrame([{"Fact ID": k, "Fact": f["label"], "Value": f["display"]}
+                            for k, f in ev["facts"].items()]), max_height=380)
     with st.expander("Prompt and raw response"):
         st.markdown("**System prompt**")
         st.code(review["system"], language="text")
